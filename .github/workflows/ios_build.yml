@@ -13,11 +13,21 @@ jobs:
         with:
           channel: 'stable'
       - run: flutter pub get
-      - run: flutter build ios --release --no-codesign
+      - run: flutter build ios --config-only --release --no-codesign
+      - name: Build unsigned Runner.app
+        run: |
+          xcodebuild -workspace ios/Runner.xcworkspace `
+            -scheme Runner `
+            -configuration Release `
+            -sdk iphoneos `
+            -derivedDataPath build/ios `
+            CODE_SIGNING_ALLOWED=NO `
+            CODE_SIGNING_REQUIRED=NO `
+            CODE_SIGN_IDENTITY=""
       - name: Package unsigned IPA
         run: |
           mkdir -p Payload
-          cp -r build/ios/iphoneos/Runner.app Payload/
+          cp -r build/ios/Build/Products/Release-iphoneos/Runner.app Payload/
           zip -r pc_widget_app.ipa Payload
       - uses: actions/upload-artifact@v4
         with:

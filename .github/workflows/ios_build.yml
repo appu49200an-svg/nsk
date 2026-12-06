@@ -16,13 +16,13 @@ jobs:
       - run: flutter build ios --config-only --release --no-codesign
       - name: Build unsigned Runner.app
         run: |
-          xcodebuild -workspace ios/Runner.xcworkspace `
-            -scheme Runner `
-            -configuration Release `
-            -sdk iphoneos `
-            -derivedDataPath build/ios `
-            CODE_SIGNING_ALLOWED=NO `
-            CODE_SIGNING_REQUIRED=NO `
+          xcodebuild -workspace ios/Runner.xcworkspace \
+            -scheme Runner \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build/ios \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY=""
       - name: Package unsigned IPA
         run: |

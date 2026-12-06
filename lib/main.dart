@@ -135,7 +135,7 @@ class _WidgetDashboardState extends State<WidgetDashboard> {
     _device = device;
     setState(() => _statusText = "Connecting...");
 
-    await device.connect(timeout: const Duration(seconds: 10));
+    await device.connect(license: License.free, timeout: const Duration(seconds: 10));
 
     _connSub?.cancel();
     _connSub = device.connectionState.listen((state) {

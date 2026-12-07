@@ -1,10 +1,3 @@
-// Flutter BLE PC Shortcut Widget (lib/main.dart)
-// Works on both Android (minSdk 21 / Android 5.0+) and iOS.
-//
-// Add to pubspec.yaml:
-//   dependencies:
-//     flutter_blue_plus: ^1.35.0
-
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
@@ -14,7 +7,6 @@ void main() {
   runApp(const PcWidgetApp());
 }
 
-// Must match ble_widget_server.py on Windows 11
 const String kServiceUuid = "a07498ca-ad5b-474e-940d-16f1fbe7e8cd";
 const String kCmdCharUuid = "51ff12bb-3ed8-46e5-b4f9-d64e2fec021b";
 const String kStatusCharUuid = "51ff12bb-3ed8-46e5-b4f9-d64e2fec021c";
@@ -76,58 +68,95 @@ class WidgetDashboard extends StatefulWidget {
 class _WidgetDashboardState extends State<WidgetDashboard> {
   BluetoothDevice? _device;
   BluetoothCharacteristic? _cmdChar;
-  StreamSubscription<List<ScanResult>>? _scanSub;
   StreamSubscription<List<int>>? _notifySub;
   StreamSubscription<BluetoothConnectionState>? _connSub;
 
-  bool _isScanning = false;
   bool _isConnected = false;
-  String _statusText = "Disconnected";
+  String _statusText = "Connect";
 
   @override
   void dispose() {
-    _scanSub?.cancel();
     _notifySub?.cancel();
     _connSub?.cancel();
     _device?.disconnect();
     super.dispose();
   }
 
-  Future<void> _connectToPc() async {
-    if (_isScanning) return;
-    setState(() {
-      _isScanning = true;
-      _statusText = "Scanning BLE...";
-    });
+  Future<void> _openDevicePicker() async {
+    await FlutterBluePlus.startScan(timeout: const Duration(seconds: 10));
 
-    try {
-      await FlutterBluePlus.startScan(
-        withServices: [Guid(kServiceUuid)],
-        timeout: const Duration(seconds: 8),
-      );
+    if (!mounted) return;
+    final selected = await showModalBottomSheet<BluetoothDevice>(
+      context: context,
+      backgroundColor: const Color(0xFF1E293B),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (ctx) {
+        return StreamBuilder<List<ScanResult>>(
+          stream: FlutterBluePlus.scanResults,
+          initialData: const [],
+          builder: (ctx, snap) {
+            final results = (snap.data ?? [])
+                .where((r) =>
+                    r.device.platformName.isNotEmpty ||
+                    r.advertisementData.advName.isNotEmpty)
+                .toList()
+              ..sort((a, b) => b.rssi.compareTo(a.rssi));
 
-      _scanSub?.cancel();
-      _scanSub = FlutterBluePlus.scanResults.listen((results) async {
-        if (results.isEmpty) return;
-        await FlutterBluePlus.stopScan();
-        final target = results.first.device;
-        await _setupDevice(target);
-      });
+            return SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      "Select Your Windows PC",
+                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                    ),
+                    const SizedBox(height: 6),
+                    const Text(
+                      "Tap your laptop name (e.g. DESKTOP-LDR1L4S or PC-Widget-BLE):",
+                      style: TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
+                    ),
+                    const SizedBox(height: 12),
+                    if (results.isEmpty)
+                      const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 24),
+                        child: Center(child: CircularProgressIndicator()),
+                      )
+                    else
+                      Flexible(
+                        child: ListView.builder(
+                          shrinkWrap: true,
+                          itemCount: results.length,
+                          itemBuilder: (_, i) {
+                            final r = results[i];
+                            final name = r.advertisementData.advName.isNotEmpty
+                                ? r.advertisementData.advName
+                                : r.device.platformName;
+                            return ListTile(
+                              leading: const Icon(Icons.laptop_windows, color: Color(0xFF38BDF8)),
+                              title: Text(name),
+                              subtitle: Text("RSSI: ${r.rssi} dBm"),
+                              onTap: () => Navigator.of(ctx).pop(r.device),
+                            );
+                          },
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
 
-      // Fallback if scan finishes with no match
-      Future.delayed(const Duration(seconds: 8), () {
-        if (mounted && !_isConnected) {
-          setState(() {
-            _isScanning = false;
-            _statusText = "PC not found";
-          });
-        }
-      });
-    } catch (e) {
-      setState(() {
-        _isScanning = false;
-        _statusText = "BLE Error";
-      });
+    await FlutterBluePlus.stopScan();
+    if (selected != null) {
+      await _setupDevice(selected);
     }
   }
 
@@ -135,36 +164,55 @@ class _WidgetDashboardState extends State<WidgetDashboard> {
     _device = device;
     setState(() => _statusText = "Connecting...");
 
-    await device.connect(license: License.free, timeout: const Duration(seconds: 10));
+    try {
+      await device.connect(license: License.free, timeout: const Duration(seconds: 12));
 
-    _connSub?.cancel();
-    _connSub = device.connectionState.listen((state) {
-      if (!mounted) return;
-      setState(() {
-        _isConnected = state == BluetoothConnectionState.connected;
-        _isScanning = false;
-        _statusText = _isConnected ? "BLE Connected" : "Disconnected";
+      _connSub?.cancel();
+      _connSub = device.connectionState.listen((state) {
+        if (!mounted) return;
+        setState(() {
+          _isConnected = state == BluetoothConnectionState.connected;
+          _statusText = _isConnected ? "BLE Connected" : "Connect";
+        });
       });
-    });
 
-    final services = await device.discoverServices();
-    for (final service in services) {
-      if (service.uuid == Guid(kServiceUuid)) {
-        for (final c in service.characteristics) {
-          if (c.uuid == Guid(kCmdCharUuid)) {
-            _cmdChar = c;
-          } else if (c.uuid == Guid(kStatusCharUuid)) {
-            await c.setNotifyValue(true);
-            _notifySub?.cancel();
-            _notifySub = c.lastValueStream.listen((value) {
-              if (value.isEmpty || !mounted) return;
-              final msg = utf8.decode(value, allowMalformed: true);
-              ScaffoldMessenger.of(context)
-                ..hideCurrentSnackBar()
-                ..showSnackBar(SnackBar(content: Text(msg), duration: const Duration(seconds: 1)));
-            });
+      final services = await device.discoverServices();
+      bool foundService = false;
+      for (final service in services) {
+        if (service.uuid == Guid(kServiceUuid)) {
+          foundService = true;
+          for (final c in service.characteristics) {
+            if (c.uuid == Guid(kCmdCharUuid)) {
+              _cmdChar = c;
+            } else if (c.uuid == Guid(kStatusCharUuid)) {
+              await c.setNotifyValue(true);
+              _notifySub?.cancel();
+              _notifySub = c.lastValueStream.listen((value) {
+                if (value.isEmpty || !mounted) return;
+                final msg = utf8.decode(value, allowMalformed: true);
+                ScaffoldMessenger.of(context)
+                  ..hideCurrentSnackBar()
+                  ..showSnackBar(SnackBar(content: Text(msg), duration: const Duration(seconds: 1)));
+              });
+            }
           }
         }
+      }
+
+      if (!foundService && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text("Connected, but PC-Widget service not found. Is ble_server.py running?")),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _isConnected = false;
+          _statusText = "Connect";
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text("Connection failed: $e")),
+        );
       }
     }
   }
@@ -172,7 +220,7 @@ class _WidgetDashboardState extends State<WidgetDashboard> {
   Future<void> _sendCommand(String id) async {
     if (_cmdChar == null || !_isConnected) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text("Not connected to PC via Bluetooth")),
+        const SnackBar(content: Text("Tap 'Connect' in the top-right first")),
       );
       return;
     }
@@ -195,7 +243,7 @@ class _WidgetDashboardState extends State<WidgetDashboard> {
         title: const Text("PC Shortcut Widget", style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
         actions: [
           TextButton.icon(
-            onPressed: _isConnected ? () => _device?.disconnect() : _connectToPc,
+            onPressed: _isConnected ? () => _device?.disconnect() : _openDevicePicker,
             icon: Icon(
               _isConnected ? Icons.bluetooth_connected : Icons.bluetooth_searching,
               color: _isConnected ? const Color(0xFF34D399) : const Color(0xFF38BDF8),

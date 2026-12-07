@@ -1,15 +1,18 @@
-import 'dart:async';
+// Flutter PC Shortcut Widget (lib/main.dart)
+// Connects to laptop_widget_host.py over Wi-Fi / Mobile Hotspot
+// by scanning the QR code OR entering Host IP + 6-digit code.
+//
+// Add dependencies in E:\dev\pc_widget_app:
+//   flutter pub add http mobile_scanner
+
 import 'dart:convert';
 import 'package:flutter/material.dart';
-import 'package:flutter_blue_plus/flutter_blue_plus.dart';
+import 'package:http/http.dart' as http;
+import 'package:mobile_scanner/mobile_scanner.dart';
 
 void main() {
   runApp(const PcWidgetApp());
 }
-
-const String kServiceUuid = "a07498ca-ad5b-474e-940d-16f1fbe7e8cd";
-const String kCmdCharUuid = "51ff12bb-3ed8-46e5-b4f9-d64e2fec021b";
-const String kStatusCharUuid = "51ff12bb-3ed8-46e5-b4f9-d64e2fec021c";
 
 class ShortcutTile {
   final String id;
@@ -53,183 +56,260 @@ class PcWidgetApp extends StatelessWidget {
       theme: ThemeData.dark().copyWith(
         scaffoldBackgroundColor: const Color(0xFF0F172A),
       ),
-      home: const WidgetDashboard(),
+      home: const HomeGate(),
     );
   }
 }
 
-class WidgetDashboard extends StatefulWidget {
-  const WidgetDashboard({super.key});
+class HomeGate extends StatefulWidget {
+  const HomeGate({super.key});
 
   @override
-  State<WidgetDashboard> createState() => _WidgetDashboardState();
+  State<HomeGate> createState() => _HomeGateState();
 }
 
-class _WidgetDashboardState extends State<WidgetDashboard> {
-  BluetoothDevice? _device;
-  BluetoothCharacteristic? _cmdChar;
-  StreamSubscription<List<int>>? _notifySub;
-  StreamSubscription<BluetoothConnectionState>? _connSub;
+class _HomeGateState extends State<HomeGate> {
+  String? _hostIp;
+  int _port = 8090;
+  String? _code;
+  String _hostName = "PC";
 
-  bool _isConnected = false;
-  String _statusText = "Connect";
+  final _ipController = TextEditingController();
+  final _codeController = TextEditingController();
+  bool _isPairing = false;
 
   @override
   void dispose() {
-    _notifySub?.cancel();
-    _connSub?.cancel();
-    _device?.disconnect();
+    _ipController.dispose();
+    _codeController.dispose();
     super.dispose();
   }
 
-  Future<void> _openDevicePicker() async {
-    await FlutterBluePlus.startScan(timeout: const Duration(seconds: 10));
+  Future<void> _pairWithHost(String ip, int port, String code) async {
+    setState(() => _isPairing = true);
+    try {
+      final res = await http
+          .post(
+            Uri.parse("http://$ip:$port/pair"),
+            headers: {"Content-Type": "application/json"},
+            body: jsonEncode({"code": code, "device": "Phone"}),
+          )
+          .timeout(const Duration(seconds: 5));
 
-    if (!mounted) return;
-    final selected = await showModalBottomSheet<BluetoothDevice>(
-      context: context,
-      backgroundColor: const Color(0xFF1E293B),
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-      ),
-      builder: (ctx) {
-        return StreamBuilder<List<ScanResult>>(
-          stream: FlutterBluePlus.scanResults,
-          initialData: const [],
-          builder: (ctx, snap) {
-            final results = (snap.data ?? [])
-                .where((r) =>
-                    r.device.platformName.isNotEmpty ||
-                    r.advertisementData.advName.isNotEmpty)
-                .toList()
-              ..sort((a, b) => b.rssi.compareTo(a.rssi));
-
-            return SafeArea(
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      "Select Your Windows PC",
-                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-                    ),
-                    const SizedBox(height: 6),
-                    const Text(
-                      "Tap your laptop name (e.g. DESKTOP-LDR1L4S or PC-Widget-BLE):",
-                      style: TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
-                    ),
-                    const SizedBox(height: 12),
-                    if (results.isEmpty)
-                      const Padding(
-                        padding: EdgeInsets.symmetric(vertical: 24),
-                        child: Center(child: CircularProgressIndicator()),
-                      )
-                    else
-                      Flexible(
-                        child: ListView.builder(
-                          shrinkWrap: true,
-                          itemCount: results.length,
-                          itemBuilder: (_, i) {
-                            final r = results[i];
-                            final name = r.advertisementData.advName.isNotEmpty
-                                ? r.advertisementData.advName
-                                : r.device.platformName;
-                            return ListTile(
-                              leading: const Icon(Icons.laptop_windows, color: Color(0xFF38BDF8)),
-                              title: Text(name),
-                              subtitle: Text("RSSI: ${r.rssi} dBm"),
-                              onTap: () => Navigator.of(ctx).pop(r.device),
-                            );
-                          },
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-            );
-          },
-        );
-      },
-    );
-
-    await FlutterBluePlus.stopScan();
-    if (selected != null) {
-      await _setupDevice(selected);
+      final data = jsonDecode(res.body);
+      if (res.statusCode == 200 && data["ok"] == true) {
+        setState(() {
+          _hostIp = ip;
+          _port = port;
+          _code = code;
+          _hostName = (data["host"] ?? "PC").toString();
+        });
+      } else {
+        _showMsg(data["message"] ?? "Pairing rejected");
+      }
+    } catch (e) {
+      _showMsg("Could not reach $ip:$port — check same Wi-Fi/Hotspot");
+    } finally {
+      if (mounted) setState(() => _isPairing = false);
     }
   }
 
-  Future<void> _setupDevice(BluetoothDevice device) async {
-    _device = device;
-    setState(() => _statusText = "Connecting...");
+  void _showMsg(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(msg), duration: const Duration(seconds: 2)));
+  }
 
+  Future<void> _openQrScanner() async {
+    final raw = await Navigator.of(context).push<String>(
+      MaterialPageRoute(builder: (_) => const QrScannerScreen()),
+    );
+    if (raw == null) return;
     try {
-      await device.connect(license: License.free, timeout: const Duration(seconds: 12));
+      final obj = jsonDecode(raw);
+      final ip = obj["ip"]?.toString() ?? "";
+      final port = int.tryParse(obj["port"]?.toString() ?? "8090") ?? 8090;
+      final code = obj["code"]?.toString() ?? "";
+      if (ip.isEmpty || code.isEmpty) {
+        _showMsg("Invalid QR code");
+        return;
+      }
+      await _pairWithHost(ip, port, code);
+    } catch (_) {
+      _showMsg("Unrecognized QR code");
+    }
+  }
 
-      _connSub?.cancel();
-      _connSub = device.connectionState.listen((state) {
-        if (!mounted) return;
-        setState(() {
-          _isConnected = state == BluetoothConnectionState.connected;
-          _statusText = _isConnected ? "BLE Connected" : "Connect";
-        });
-      });
+  @override
+  Widget build(BuildContext context) {
+    if (_hostIp != null && _code != null) {
+      return WidgetDashboard(
+        hostIp: _hostIp!,
+        port: _port,
+        code: _code!,
+        hostName: _hostName,
+        onDisconnect: () => setState(() {
+          _hostIp = null;
+          _code = null;
+        }),
+      );
+    }
 
-      final services = await device.discoverServices();
-      bool foundService = false;
-      for (final service in services) {
-        if (service.uuid == Guid(kServiceUuid)) {
-          foundService = true;
-          for (final c in service.characteristics) {
-            if (c.uuid == Guid(kCmdCharUuid)) {
-              _cmdChar = c;
-            } else if (c.uuid == Guid(kStatusCharUuid)) {
-              await c.setNotifyValue(true);
-              _notifySub?.cancel();
-              _notifySub = c.lastValueStream.listen((value) {
-                if (value.isEmpty || !mounted) return;
-                final msg = utf8.decode(value, allowMalformed: true);
-                ScaffoldMessenger.of(context)
-                  ..hideCurrentSnackBar()
-                  ..showSnackBar(SnackBar(content: Text(msg), duration: const Duration(seconds: 1)));
-              });
+    return Scaffold(
+      appBar: AppBar(
+        backgroundColor: const Color(0xFF1E293B),
+        title: const Text("Link to Your PC"),
+      ),
+      body: Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(24),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 420),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Icon(Icons.qr_code_scanner, size: 64, color: Color(0xFF38BDF8)),
+                const SizedBox(height: 12),
+                const Text(
+                  "Connect like WhatsApp Web",
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 6),
+                const Text(
+                  "Open the PC Shortcut Host app on your laptop, then scan its QR code or enter the IP and 6-digit code.",
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: Color(0xFF94A3B8), fontSize: 13),
+                ),
+                const SizedBox(height: 24),
+                ElevatedButton.icon(
+                  onPressed: _isPairing ? null : _openQrScanner,
+                  icon: const Icon(Icons.camera_alt),
+                  label: const Text("Scan QR Code"),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF0284C7),
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                  ),
+                ),
+                const SizedBox(height: 24),
+                const Text("OR ENTER MANUALLY", textAlign: TextAlign.center, style: TextStyle(color: Color(0xFF64748B), fontSize: 12)),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _ipController,
+                  keyboardType: TextInputType.url,
+                  decoration: const InputDecoration(
+                    labelText: "Laptop IP (e.g. 192.168.1.15)",
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _codeController,
+                  keyboardType: TextInputType.number,
+                  maxLength: 6,
+                  decoration: const InputDecoration(
+                    labelText: "6-Digit Pairing Code",
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                OutlinedButton(
+                  onPressed: _isPairing
+                      ? null
+                      : () {
+                          final rawIp = _ipController.text.trim();
+                          final parts = rawIp.split(":");
+                          final ip = parts[0];
+                          final port = parts.length > 1 ? (int.tryParse(parts[1]) ?? 8090) : 8090;
+                          _pairWithHost(ip, port, _codeController.text.trim());
+                        },
+                  style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 14)),
+                  child: _isPairing
+                      ? const SizedBox(height: 18, width: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                      : const Text("Connect with Code"),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class QrScannerScreen extends StatefulWidget {
+  const QrScannerScreen({super.key});
+
+  @override
+  State<QrScannerScreen> createState() => _QrScannerScreenState();
+}
+
+class _QrScannerScreenState extends State<QrScannerScreen> {
+  bool _handled = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text("Scan Laptop QR Code")),
+      body: MobileScanner(
+        onDetect: (BarcodeCapture capture) {
+          if (_handled) return;
+          for (final b in capture.barcodes) {
+            final val = b.rawValue;
+            if (val != null && val.isNotEmpty) {
+              _handled = true;
+              Navigator.of(context).pop(val);
+              break;
             }
           }
-        }
-      }
-
-      if (!foundService && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text("Connected, but PC-Widget service not found. Is ble_server.py running?")),
-        );
-      }
-    } catch (e) {
-      if (mounted) {
-        setState(() {
-          _isConnected = false;
-          _statusText = "Connect";
-        });
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text("Connection failed: $e")),
-        );
-      }
-    }
+        },
+      ),
+    );
   }
+}
 
-  Future<void> _sendCommand(String id) async {
-    if (_cmdChar == null || !_isConnected) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text("Tap 'Connect' in the top-right first")),
-      );
-      return;
-    }
+class WidgetDashboard extends StatelessWidget {
+  final String hostIp;
+  final int port;
+  final String code;
+  final String hostName;
+  final VoidCallback onDisconnect;
+
+  const WidgetDashboard({
+    super.key,
+    required this.hostIp,
+    required this.port,
+    required this.code,
+    required this.hostName,
+    required this.onDisconnect,
+  });
+
+  Future<void> _sendCommand(BuildContext context, String id) async {
     try {
-      await _cmdChar!.write(utf8.encode(id), withoutResponse: false);
+      final res = await http
+          .post(
+            Uri.parse("http://$hostIp:$port/run"),
+            headers: {"Content-Type": "application/json"},
+            body: jsonEncode({"code": code, "id": id}),
+          )
+          .timeout(const Duration(seconds: 4));
+
+      final data = jsonDecode(res.body);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(content: Text(data["message"] ?? "Done"), duration: const Duration(seconds: 1)),
+          );
+      }
     } catch (e) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text("Send failed: $e")),
-      );
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text("Connection lost: $e")),
+        );
+      }
     }
   }
 
@@ -240,20 +320,12 @@ class _WidgetDashboardState extends State<WidgetDashboard> {
     return Scaffold(
       appBar: AppBar(
         backgroundColor: const Color(0xFF1E293B),
-        title: const Text("PC Shortcut Widget", style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+        title: Text("PC Widget • $hostName", style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
         actions: [
           TextButton.icon(
-            onPressed: _isConnected ? () => _device?.disconnect() : _openDevicePicker,
-            icon: Icon(
-              _isConnected ? Icons.bluetooth_connected : Icons.bluetooth_searching,
-              color: _isConnected ? const Color(0xFF34D399) : const Color(0xFF38BDF8),
-            ),
-            label: Text(
-              _statusText,
-              style: TextStyle(
-                color: _isConnected ? const Color(0xFF34D399) : const Color(0xFF38BDF8),
-              ),
-            ),
+            onPressed: onDisconnect,
+            icon: const Icon(Icons.link_off, color: Color(0xFF34D399)),
+            label: const Text("Connected", style: TextStyle(color: Color(0xFF34D399))),
           ),
         ],
       ),
@@ -273,7 +345,7 @@ class _WidgetDashboardState extends State<WidgetDashboard> {
             borderRadius: BorderRadius.circular(16),
             child: InkWell(
               borderRadius: BorderRadius.circular(16),
-              onTap: () => _sendCommand(item.id),
+              onTap: () => _sendCommand(context, item.id),
               child: Container(
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(16),

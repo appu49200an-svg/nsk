@@ -68,5 +68,12 @@
 	</array>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>Connects to your Windows 11 PC shortcut server over Bluetooth.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Scans the QR code on your PC host app.</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
 </dict>
 </plist>
